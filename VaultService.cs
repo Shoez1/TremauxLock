@@ -91,6 +91,8 @@ namespace TremauxLock
 
         public string? RecoveryNotice { get; private set; }
 
+        public bool RecoveryNoticeIsWarning { get; private set; }
+
         public void EnsureWorkspace()
         {
             RecoverInterruptedOperations();
@@ -106,6 +108,7 @@ namespace TremauxLock
         private void RecoverInterruptedOperations()
         {
             RecoveryNotice = null;
+            RecoveryNoticeIsWarning = false;
 
             bool hasPrivate = Directory.Exists(WorkingFolderPath);
             bool hasLocked = Directory.Exists(LockedFolderPath);
@@ -114,155 +117,265 @@ namespace TremauxLock
             string pendingWorking = WorkingFolderPath + ".pending";
             string pendingLocked = LockedFolderPath + ".pending";
             string pendingMetadata = MetadataPath + ".pending";
+            bool hasPendingWorking = Directory.Exists(pendingWorking);
+            bool hasPendingMetadata = File.Exists(pendingMetadata);
             string[] plaintextBackups = FindBackupDirectories("private.plain.backup");
             string[] encryptedBackups = FindBackupDirectories("private.locked.encrypted.backup");
             var notices = new List<string>();
+            bool noticeIsWarning = false;
 
-            if (hasPrivate)
+            void AddNotice(string message, bool warning = false)
             {
-                if (Directory.Exists(pendingWorking))
+                notices.Add(message);
+                noticeIsWarning |= warning;
+            }
+
+            if (hasPrivate && hasLocked)
+            {
+                // Conflito: preserva backups e metadados para revisão manual.
+                if (hasPendingWorking)
                 {
                     TryWipePlaintextDirectory(pendingWorking);
-                    notices.Add("Uma pasta temporária em claro de uma operação interrompida foi removida.");
+                    AddNotice("Uma pasta temporária em claro de uma operação interrompida foi removida.");
                 }
 
                 TryCleanupDirectory(pendingLocked);
                 TryCleanupFile(pendingMetadata);
-
-                if (hasLocked && metadataIsValid)
-                {
-                    foreach (string backup in plaintextBackups)
-                    {
-                        TryWipePlaintextDirectory(backup);
-                        notices.Add("Resíduos em claro de um bloqueio anterior foram removidos.");
-                    }
-
-                    foreach (string backup in encryptedBackups)
-                    {
-                        TryCleanupDirectory(backup);
-                    }
-                }
-                else if (plaintextBackups.Length > 0)
-                {
-                    notices.Add("Há uma cópia em claro de uma operação anterior. Verifique as pastas private.plain.backup antes de continuar.");
-                }
+                AddNotice("As pastas do cofre estão em conflito. Verifique private, private.locked e private.vault.json.", warning: true);
             }
-            else if (hasLocked && metadataIsValid)
+            else if (hasPrivate)
             {
-                if (Directory.Exists(pendingWorking))
+                // Cofre aberto (ou vazio): metadados e cópias criptografadas remanescentes são resíduos.
+                if (hasPendingWorking)
                 {
                     TryWipePlaintextDirectory(pendingWorking);
-                    notices.Add("Uma pasta temporária em claro de um desbloqueio interrompido foi removida.");
+                    AddNotice("Uma pasta temporária em claro de uma operação interrompida foi removida.");
                 }
 
                 TryCleanupDirectory(pendingLocked);
                 TryCleanupFile(pendingMetadata);
+                CleanupEncryptedBackups(encryptedBackups);
 
-                foreach (string backup in plaintextBackups)
+                if (hasMetadata)
                 {
-                    TryWipePlaintextDirectory(backup);
-                    notices.Add("Resíduos em claro de um bloqueio anterior foram removidos.");
+                    TryCleanupFile(MetadataPath);
+                    AddNotice("Metadados obsoletos de uma operação anterior foram removidos.");
                 }
 
-                foreach (string backup in encryptedBackups)
-                {
-                    TryCleanupDirectory(backup);
-                }
-            }
-            else if (hasLocked && !hasMetadata)
-            {
                 if (plaintextBackups.Length > 0)
                 {
-                    if (TryRestorePlaintextBackup(plaintextBackups[0], notices))
+                    AddNotice("Há uma cópia em claro de uma operação anterior. Verifique as pastas private.plain.backup antes de continuar.", warning: true);
+                }
+            }
+            else if (hasLocked)
+            {
+                bool interruptedLock = plaintextBackups.Length > 0 && (hasPendingMetadata || !metadataIsValid);
+
+                if (interruptedLock)
+                {
+                    if (TryRestorePlaintextBackup(plaintextBackups[0], out string? restoreError))
                     {
                         TryCleanupDirectory(LockedFolderPath);
                         TryCleanupDirectory(pendingLocked);
                         TryCleanupFile(pendingMetadata);
-
-                        foreach (string duplicate in plaintextBackups.Skip(1))
-                        {
-                            TryWipePlaintextDirectory(duplicate);
-                        }
-
-                        notices.Add("Bloqueio interrompido: os arquivos em claro foram restaurados.");
-                    }
-                }
-                else
-                {
-                    notices.Add("O cofre bloqueado não possui metadados válidos. Verifique a pasta private.locked.");
-                }
-            }
-            else if (!hasLocked && metadataIsValid)
-            {
-                if (Directory.Exists(pendingWorking) && encryptedBackups.Length > 0)
-                {
-                    try
-                    {
-                        Directory.Move(pendingWorking, WorkingFolderPath);
                         TryCleanupFile(MetadataPath);
 
-                        foreach (string backup in encryptedBackups)
-                        {
-                            TryCleanupDirectory(backup);
-                        }
-
-                        TryCleanupDirectory(pendingLocked);
-                        TryCleanupFile(pendingMetadata);
-                        notices.Add("Desbloqueio interrompido: os arquivos em claro foram restaurados.");
-                    }
-                    catch (Exception ex)
-                    {
-                        notices.Add($"Não foi possível concluir a recuperação automática: {ex.Message}");
-                    }
-                }
-                else if (Directory.Exists(pendingWorking))
-                {
-                    TryWipePlaintextDirectory(pendingWorking);
-                    notices.Add("Uma pasta temporária em claro incompleta foi removida.");
-                }
-                else
-                {
-                    notices.Add("Há metadados sem a pasta private.locked. Verifique a pasta da aplicação.");
-                }
-            }
-            else if (!hasLocked && !hasMetadata)
-            {
-                if (plaintextBackups.Length > 0)
-                {
-                    if (TryRestorePlaintextBackup(plaintextBackups[0], notices))
-                    {
                         foreach (string duplicate in plaintextBackups.Skip(1))
                         {
                             TryWipePlaintextDirectory(duplicate);
                         }
 
-                        notices.Add("Bloqueio interrompido: os arquivos em claro foram restaurados.");
-                    }
-                }
-                else if (Directory.Exists(pendingWorking))
-                {
-                    try
-                    {
-                        Directory.Move(pendingWorking, WorkingFolderPath);
-                        notices.Add("Uma pasta temporária de desbloqueio foi promovida à pasta private.");
-                    }
-                    catch (Exception ex)
-                    {
-                        notices.Add($"Não foi possível recuperar a pasta temporária: {ex.Message}");
-                    }
-                }
+                        if (hasPendingWorking)
+                        {
+                            TryWipePlaintextDirectory(pendingWorking);
+                        }
 
-                TryCleanupDirectory(pendingLocked);
-                TryCleanupFile(pendingMetadata);
+                        CleanupEncryptedBackups(encryptedBackups);
+                        AddNotice("Bloqueio interrompido: os arquivos em claro foram restaurados.");
+                    }
+                    else
+                    {
+                        AddNotice(restoreError ?? "Não foi possível restaurar a cópia em claro.", warning: true);
+                    }
+                }
+                else if (!metadataIsValid)
+                {
+                    if (hasPendingMetadata && TryPromotePendingMetadata())
+                    {
+                        TryCleanupDirectory(pendingLocked);
+                        CleanupEncryptedBackups(encryptedBackups);
+                        AddNotice("Bloqueio interrompido: o cofre bloqueado foi concluído com os metadados pendentes.");
+                    }
+                    else if (hasMetadata)
+                    {
+                        AddNotice("Os metadados do cofre bloqueado estão inválidos. Verifique private.locked e private.vault.json.", warning: true);
+                    }
+                    else
+                    {
+                        AddNotice("O cofre bloqueado não possui metadados válidos. Verifique a pasta private.locked.", warning: true);
+                    }
+                }
+                else
+                {
+                    // Bloqueio já confirmado (metadados válidos). Antes de limpar resíduos,
+                    // verifica se existe um commit de metadados pendente mais recente.
+                    if (hasPendingMetadata)
+                    {
+                        bool pendingMetadataIsNewer =
+                            GetLastWriteTimeUtcSafe(pendingMetadata) >= GetLastWriteTimeUtcSafe(MetadataPath);
+                        if (pendingMetadataIsNewer && TryPromotePendingMetadata())
+                        {
+                            AddNotice("Bloqueio interrompido: o cofre bloqueado foi concluído com os metadados pendentes.");
+                        }
+                        else if (pendingMetadataIsNewer)
+                        {
+                            AddNotice("Não foi possível concluir o bloqueio interrompido; os metadados atuais foram mantidos.", warning: true);
+                        }
+                        else
+                        {
+                            TryCleanupFile(pendingMetadata);
+                        }
+                    }
+
+                    if (hasPendingWorking)
+                    {
+                        TryWipePlaintextDirectory(pendingWorking);
+                        AddNotice("Uma pasta temporária em claro de um desbloqueio interrompido foi removida.");
+                    }
+
+                    TryCleanupDirectory(pendingLocked);
+
+                    foreach (string backup in plaintextBackups)
+                    {
+                        TryWipePlaintextDirectory(backup);
+                        AddNotice("Resíduos em claro de um bloqueio anterior foram removidos.");
+                    }
+
+                    CleanupEncryptedBackups(encryptedBackups);
+                }
             }
             else
             {
-                notices.Add("As pastas do cofre estão em conflito. Verifique private, private.locked e private.vault.json.");
+                // Sem private e sem private.locked.
+                if (hasMetadata && !metadataIsValid)
+                {
+                    AddNotice("Os metadados do cofre estão inválidos e não há pasta bloqueada. Verifique private.vault.json.", warning: true);
+                }
+                else
+                {
+                    bool restoredFromBackup = false;
+                    bool restoreFailed = false;
+                    bool promotedPending = false;
+                    bool interruptedUnlock = metadataIsValid && hasPendingWorking && encryptedBackups.Length > 0;
+
+                    if (plaintextBackups.Length > 0)
+                    {
+                        if (TryRestorePlaintextBackup(plaintextBackups[0], out string? restoreError))
+                        {
+                            restoredFromBackup = true;
+                            foreach (string duplicate in plaintextBackups.Skip(1))
+                            {
+                                TryWipePlaintextDirectory(duplicate);
+                            }
+
+                            AddNotice("Bloqueio interrompido: os arquivos em claro foram restaurados.");
+
+                            if (hasPendingWorking)
+                            {
+                                TryWipePlaintextDirectory(pendingWorking);
+                                AddNotice("Uma pasta temporária em claro incompleta foi removida.");
+                            }
+                        }
+                        else
+                        {
+                            restoreFailed = true;
+                            AddNotice(restoreError ?? "Não foi possível restaurar a cópia em claro.", warning: true);
+                        }
+                    }
+                    else if (hasPendingWorking && (interruptedUnlock || !hasMetadata))
+                    {
+                        try
+                        {
+                            Directory.Move(pendingWorking, WorkingFolderPath);
+                            promotedPending = true;
+                            AddNotice(interruptedUnlock
+                                ? "Desbloqueio interrompido: os arquivos em claro foram restaurados."
+                                : "Uma pasta temporária de desbloqueio foi promovida à pasta private.");
+                        }
+                        catch (Exception ex)
+                        {
+                            AddNotice($"Não foi possível recuperar a pasta temporária: {ex.Message}", warning: true);
+                        }
+                    }
+                    else if (hasPendingWorking)
+                    {
+                        TryWipePlaintextDirectory(pendingWorking);
+                        AddNotice("Uma pasta temporária em claro incompleta foi removida.");
+                    }
+
+                    if (!restoreFailed)
+                    {
+                        TryCleanupDirectory(pendingLocked);
+                        TryCleanupFile(pendingMetadata);
+                        CleanupEncryptedBackups(encryptedBackups);
+
+                        if (hasMetadata)
+                        {
+                            TryCleanupFile(MetadataPath);
+                            if (!promotedPending && !restoredFromBackup)
+                            {
+                                AddNotice("Metadados obsoletos sem a pasta private.locked foram removidos.", warning: true);
+                            }
+                        }
+                    }
+                }
             }
 
             if (notices.Count > 0)
             {
                 RecoveryNotice = string.Join(Environment.NewLine, notices.Distinct());
+                RecoveryNoticeIsWarning = noticeIsWarning;
+            }
+        }
+
+        private bool TryPromotePendingMetadata()
+        {
+            string pendingMetadata = MetadataPath + ".pending";
+            try
+            {
+                if (!File.Exists(pendingMetadata))
+                {
+                    return false;
+                }
+
+                File.Move(pendingMetadata, MetadataPath, overwrite: true);
+                VaultSecurity.TryHardenPath(MetadataPath);
+                TryApplyHiddenPresentation();
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static DateTime GetLastWriteTimeUtcSafe(string path)
+        {
+            try
+            {
+                return File.GetLastWriteTimeUtc(path);
+            }
+            catch
+            {
+                return DateTime.MinValue;
+            }
+        }
+
+        private static void CleanupEncryptedBackups(string[] encryptedBackups)
+        {
+            foreach (string backup in encryptedBackups)
+            {
+                TryCleanupDirectory(backup);
             }
         }
 
@@ -283,7 +396,15 @@ namespace TremauxLock
         {
             try
             {
-                return Directory.EnumerateDirectories(ApplicationDirectory, prefix + "*", SearchOption.TopDirectoryOnly)
+                // Inclui diretórios ocultos/sistema (as pastas internas do cofre usam esses atributos).
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = false,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                };
+
+                return Directory.EnumerateDirectories(ApplicationDirectory, prefix + "*", options)
                     .OrderByDescending(path => Directory.GetLastWriteTimeUtc(path))
                     .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
                     .ToArray();
@@ -294,13 +415,14 @@ namespace TremauxLock
             }
         }
 
-        private bool TryRestorePlaintextBackup(string backupPath, List<string> notices)
+        private bool TryRestorePlaintextBackup(string backupPath, out string? error)
         {
+            error = null;
             try
             {
                 if (Directory.Exists(WorkingFolderPath))
                 {
-                    notices.Add("A pasta private já existe; a cópia em claro foi preservada para revisão manual.");
+                    error = "A pasta private já existe; a cópia em claro foi preservada para revisão manual.";
                     return false;
                 }
 
@@ -309,7 +431,7 @@ namespace TremauxLock
             }
             catch (Exception ex)
             {
-                notices.Add($"Não foi possível restaurar a cópia em claro '{backupPath}': {ex.Message}");
+                error = $"Não foi possível restaurar a cópia em claro '{backupPath}': {ex.Message}";
                 return false;
             }
         }
@@ -343,22 +465,18 @@ namespace TremauxLock
                 string[] files = EnumerateVaultFiles(WorkingFolderPath);
                 long totalBytes = GetTotalBytesSafe(files);
 
-                // Metadados remanescentes com uma pasta private preenchida indicam que a
-                // limpeza final de um desbloqueio foi interrompida. O conteúdo em claro
-                // já está completo, então o cofre pode ser tratado como aberto.
-                bool staleMetadataWithFiles = hasMetadata && files.Length > 0;
-                if (!hasMetadata || staleMetadataWithFiles)
+                // Sem a pasta private.locked, metadados remanescentes são apenas resíduo
+                // de um desbloqueio/limpeza interrompida: o conteúdo em claro está completo
+                // e o cofre pode ser tratado como aberto (ou vazio).
+                return new VaultOverview
                 {
-                    return new VaultOverview
-                    {
-                        State = files.Length == 0 ? VaultState.Empty : VaultState.Unlocked,
-                        FileCount = files.Length,
-                        TotalBytes = totalBytes,
-                        WorkingFolderPath = WorkingFolderPath,
-                        LockedFolderPath = LockedFolderPath,
-                        MetadataPath = MetadataPath
-                    };
-                }
+                    State = files.Length == 0 ? VaultState.Empty : VaultState.Unlocked,
+                    FileCount = files.Length,
+                    TotalBytes = totalBytes,
+                    WorkingFolderPath = WorkingFolderPath,
+                    LockedFolderPath = LockedFolderPath,
+                    MetadataPath = MetadataPath
+                };
             }
 
             if (!hasUnlockedFolder && hasLockedFolder && hasMetadata)
@@ -463,7 +581,7 @@ namespace TremauxLock
             byte[] masterKey = VaultCrypto.CreateMasterKey();
             byte[] passwordSalt = Array.Empty<byte>();
             byte[] recoverySalt = Array.Empty<byte>();
-            string recoveryKey = VaultCrypto.GenerateRecoveryKey();
+            string recoveryKey = string.Empty;
             long totalBytes = 0;
             string? backupWarning = null;
             bool movedPlaintextToBackup = false;
@@ -472,15 +590,16 @@ namespace TremauxLock
 
             try
             {
-                for (int index = 0; index < files.Length; index++)
+                WorkingFileSnapshot[] snapshots = CaptureWorkingSnapshot(files);
+                recoveryKey = VaultCrypto.GenerateRecoveryKey();
+
+                for (int index = 0; index < snapshots.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
-                    string file = files[index];
-                    string relativePath = Path.GetRelativePath(WorkingFolderPath, file);
-                    EnsureFileIsInsideDirectory(WorkingFolderPath, file, relativePath);
-                    string normalizedPath = VaultCrypto.NormalizeRelativePath(relativePath);
-                    string encryptedRelativePath = relativePath + LockedExtension;
+                    WorkingFileSnapshot snapshot = snapshots[index];
+                    string normalizedPath = VaultCrypto.NormalizeRelativePath(snapshot.RelativePath);
+                    string encryptedRelativePath = snapshot.RelativePath + LockedExtension;
                     string encryptedPath = CreateSafeDestinationPath(tempLockedDirectory, encryptedRelativePath);
                     string? encryptedDirectory = Path.GetDirectoryName(encryptedPath);
 
@@ -489,17 +608,18 @@ namespace TremauxLock
                         Directory.CreateDirectory(encryptedDirectory);
                     }
 
-                    long fileSize = new FileInfo(file).Length;
-                    totalBytes += fileSize;
-                    VaultCrypto.EncryptFileToPath(file, encryptedPath, masterKey, normalizedPath);
+                    totalBytes += snapshot.Length;
+                    VaultCrypto.EncryptFileToPath(snapshot.FilePath, encryptedPath, masterKey, normalizedPath);
 
                     progress?.Report(new VaultProgress
                     {
-                        Step = $"Criptografando {Path.GetFileName(relativePath)}",
+                        Step = $"Criptografando {Path.GetFileName(snapshot.RelativePath)}",
                         Current = index + 1,
-                        Total = files.Length
+                        Total = snapshots.Length
                     });
                 }
+
+                EnsureWorkingFolderUnchanged(snapshots);
 
                 passwordSalt = VaultCrypto.CreateRandomBytes(VaultCrypto.SaltSize);
                 recoverySalt = VaultCrypto.CreateRandomBytes(VaultCrypto.SaltSize);
@@ -511,7 +631,7 @@ namespace TremauxLock
                     LockedFolderName = Path.GetFileName(LockedFolderPath),
                     CreatedUtc = DateTime.UtcNow.ToString("O"),
                     LockedUtc = DateTime.UtcNow.ToString("O"),
-                    FileCount = files.Length,
+                    FileCount = snapshots.Length,
                     TotalBytes = totalBytes,
                     PasswordSaltBase64 = Convert.ToBase64String(passwordSalt),
                     WrappedMasterKeyByPassword = VaultCrypto.ProtectMasterKey(masterKey, password, passwordSalt, VaultCrypto.DefaultIterations),
@@ -521,6 +641,9 @@ namespace TremauxLock
 
                 WriteMetadataFile(tempMetadataPath, metadata);
                 VaultSecurity.TryHardenPath(tempMetadataPath);
+
+                // Garante que nada mudou em private enquanto as chaves eram derivadas.
+                EnsureWorkingFolderUnchanged(snapshots);
 
                 Directory.Move(WorkingFolderPath, plaintextBackupDirectory);
                 movedPlaintextToBackup = true;
@@ -544,13 +667,13 @@ namespace TremauxLock
                 progress?.Report(new VaultProgress
                 {
                     Step = "Cofre bloqueado com sucesso",
-                    Current = files.Length,
-                    Total = files.Length
+                    Current = snapshots.Length,
+                    Total = snapshots.Length
                 });
 
                 return new LockResult
                 {
-                    FileCount = files.Length,
+                    FileCount = snapshots.Length,
                     TotalBytes = totalBytes,
                     RecoveryKey = recoveryKey,
                     BackupWarning = backupWarning
@@ -593,6 +716,45 @@ namespace TremauxLock
             }
         }
 
+        private sealed record WorkingFileSnapshot(string FilePath, string RelativePath, long Length, DateTime LastWriteTimeUtc);
+
+        private WorkingFileSnapshot[] CaptureWorkingSnapshot(string[] files)
+        {
+            var snapshots = new WorkingFileSnapshot[files.Length];
+
+            for (int index = 0; index < files.Length; index++)
+            {
+                string file = files[index];
+                string relativePath = Path.GetRelativePath(WorkingFolderPath, file);
+                EnsureFileIsInsideDirectory(WorkingFolderPath, file, relativePath);
+                var info = new FileInfo(file);
+                snapshots[index] = new WorkingFileSnapshot(file, relativePath, info.Length, info.LastWriteTimeUtc);
+            }
+
+            return snapshots;
+        }
+
+        private void EnsureWorkingFolderUnchanged(WorkingFileSnapshot[] expected)
+        {
+            string[] currentFiles = EnumerateVaultFiles(WorkingFolderPath);
+            bool changed = currentFiles.Length != expected.Length;
+
+            for (int index = 0; !changed && index < expected.Length; index++)
+            {
+                var info = new FileInfo(currentFiles[index]);
+                string relativePath = Path.GetRelativePath(WorkingFolderPath, currentFiles[index]);
+                changed = !string.Equals(relativePath, expected[index].RelativePath, StringComparison.OrdinalIgnoreCase)
+                    || info.Length != expected[index].Length
+                    || info.LastWriteTimeUtc != expected[index].LastWriteTimeUtc;
+            }
+
+            if (changed)
+            {
+                throw new InvalidOperationException(
+                    "A pasta private foi alterada durante o bloqueio do cofre. Nenhum arquivo foi bloqueado; tente novamente.");
+            }
+        }
+
         private UnlockResult UnlockVault(string secret, bool isRecoveryKey, IProgress<VaultProgress>? progress, CancellationToken cancellationToken)
         {
             VaultOverview overview = GetOverview();
@@ -609,142 +771,148 @@ namespace TremauxLock
             VaultMetadata metadata = LoadMetadata();
             byte[] passwordSalt = Array.Empty<byte>();
             byte[] recoverySalt = Array.Empty<byte>();
-            byte[] masterKey = isRecoveryKey
-                ? UnprotectWithRecoveryKey(metadata, secret, out recoverySalt)
-                : UnprotectWithPassword(metadata, secret, out passwordSalt);
-
-            CryptographicOperations.ZeroMemory(passwordSalt);
-            CryptographicOperations.ZeroMemory(recoverySalt);
-
-            string[] lockedFiles = EnumerateVaultFiles(LockedFolderPath);
-            string[] unexpectedFiles = lockedFiles
-                .Where(file => !file.EndsWith(LockedExtension, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (unexpectedFiles.Length > 0)
-            {
-                CryptographicOperations.ZeroMemory(masterKey);
-                throw new VaultIntegrityException("O cofre bloqueado contém arquivos inesperados. Remova itens não criptografados de private.locked antes de continuar.");
-            }
-
-            string[] encryptedFiles = lockedFiles
-                .Where(file => file.EndsWith(LockedExtension, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-
-            if (encryptedFiles.Length == 0)
-            {
-                CryptographicOperations.ZeroMemory(masterKey);
-                throw new VaultIntegrityException("O cofre bloqueado não contém arquivos criptografados.");
-            }
-
-            if (encryptedFiles.Length != metadata.FileCount)
-            {
-                CryptographicOperations.ZeroMemory(masterKey);
-                throw new VaultIntegrityException("A quantidade de arquivos criptografados não bate com os metadados do cofre.");
-            }
-
+            byte[] masterKey = Array.Empty<byte>();
             string tempUnlockedDirectory = WorkingFolderPath + ".pending";
-            string lockedBackupDirectory = CreateUniqueBackupPath(LockedFolderPath + ".encrypted.backup");
-            DeletePlaintextDirectory(tempUnlockedDirectory);
-
+            string lockedBackupDirectory = string.Empty;
             string? backupWarning = null;
             int restoredFileCount = 0;
             long restoredBytes = 0;
 
             try
             {
-                RemoveHiddenPresentation();
-                Directory.CreateDirectory(tempUnlockedDirectory);
-                VaultSecurity.TryHardenPath(tempUnlockedDirectory);
+                masterKey = isRecoveryKey
+                    ? UnprotectWithRecoveryKey(metadata, secret, out recoverySalt)
+                    : UnprotectWithPassword(metadata, secret, out passwordSalt);
 
-                for (int index = 0; index < encryptedFiles.Length; index++)
+                CryptographicOperations.ZeroMemory(passwordSalt);
+                CryptographicOperations.ZeroMemory(recoverySalt);
+                passwordSalt = Array.Empty<byte>();
+                recoverySalt = Array.Empty<byte>();
+
+                string[] lockedFiles = EnumerateVaultFiles(LockedFolderPath);
+                string[] unexpectedFiles = lockedFiles
+                    .Where(file => !file.EndsWith(LockedExtension, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (unexpectedFiles.Length > 0)
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
+                    throw new VaultIntegrityException("O cofre bloqueado contém arquivos inesperados. Remova itens não criptografados de private.locked antes de continuar.");
+                }
 
-                    string encryptedFile = encryptedFiles[index];
-                    string encryptedRelativePath = Path.GetRelativePath(LockedFolderPath, encryptedFile);
-                    string originalRelativePath = RemoveLockedExtension(encryptedRelativePath);
-                    string normalizedPath = VaultCrypto.NormalizeRelativePath(originalRelativePath);
-                    string outputPath = CreateSafeDestinationPath(tempUnlockedDirectory, originalRelativePath);
-                    string? outputDirectory = Path.GetDirectoryName(outputPath);
+                string[] encryptedFiles = lockedFiles
+                    .Where(file => file.EndsWith(LockedExtension, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
 
-                    if (!string.IsNullOrWhiteSpace(outputDirectory))
+                if (encryptedFiles.Length == 0)
+                {
+                    throw new VaultIntegrityException("O cofre bloqueado não contém arquivos criptografados.");
+                }
+
+                if (encryptedFiles.Length != metadata.FileCount)
+                {
+                    throw new VaultIntegrityException("A quantidade de arquivos criptografados não bate com os metadados do cofre.");
+                }
+
+                lockedBackupDirectory = CreateUniqueBackupPath(LockedFolderPath + ".encrypted.backup");
+                DeletePlaintextDirectory(tempUnlockedDirectory);
+
+                try
+                {
+                    RemoveHiddenPresentation();
+                    Directory.CreateDirectory(tempUnlockedDirectory);
+                    VaultSecurity.TryHardenPath(tempUnlockedDirectory);
+
+                    for (int index = 0; index < encryptedFiles.Length; index++)
                     {
-                        Directory.CreateDirectory(outputDirectory);
+                        cancellationToken.ThrowIfCancellationRequested();
+
+                        string encryptedFile = encryptedFiles[index];
+                        string encryptedRelativePath = Path.GetRelativePath(LockedFolderPath, encryptedFile);
+                        string originalRelativePath = RemoveLockedExtension(encryptedRelativePath);
+                        string normalizedPath = VaultCrypto.NormalizeRelativePath(originalRelativePath);
+                        string outputPath = CreateSafeDestinationPath(tempUnlockedDirectory, originalRelativePath);
+                        string? outputDirectory = Path.GetDirectoryName(outputPath);
+
+                        if (!string.IsNullOrWhiteSpace(outputDirectory))
+                        {
+                            Directory.CreateDirectory(outputDirectory);
+                        }
+
+                        VaultCrypto.DecryptFileToPath(encryptedFile, outputPath, masterKey, normalizedPath);
+                        restoredFileCount++;
+                        restoredBytes += new FileInfo(outputPath).Length;
+
+                        progress?.Report(new VaultProgress
+                        {
+                            Step = $"Restaurando {Path.GetFileName(originalRelativePath)}",
+                            Current = index + 1,
+                            Total = encryptedFiles.Length
+                        });
                     }
 
-                    VaultCrypto.DecryptFileToPath(encryptedFile, outputPath, masterKey, normalizedPath);
-                    restoredFileCount++;
-                    restoredBytes += new FileInfo(outputPath).Length;
+                    if (restoredFileCount != metadata.FileCount || restoredBytes != metadata.TotalBytes)
+                    {
+                        throw new VaultIntegrityException("O cofre restaurado não bate com os metadados. Os dados criptografados podem estar incompletos.");
+                    }
+
+                    Directory.Move(LockedFolderPath, lockedBackupDirectory);
+                    Directory.Move(tempUnlockedDirectory, WorkingFolderPath);
+                    VaultSecurity.TryHardenPath(WorkingFolderPath);
+
+                    try
+                    {
+                        File.Delete(MetadataPath);
+                    }
+                    catch (Exception ex)
+                    {
+                        backupWarning = CombineWarnings(
+                            backupWarning,
+                            $"O cofre foi restaurado, mas o arquivo de metadados em '{MetadataPath}' não foi removido automaticamente: {ex.Message}. Ele será substituído no próximo bloqueio.");
+                    }
+
+                    try
+                    {
+                        Directory.Delete(lockedBackupDirectory, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        backupWarning = CombineWarnings(
+                            backupWarning,
+                            $"O cofre foi restaurado, mas os dados criptografados temporários em '{lockedBackupDirectory}' não foram removidos automaticamente: {ex.Message}");
+                    }
 
                     progress?.Report(new VaultProgress
                     {
-                        Step = $"Restaurando {Path.GetFileName(originalRelativePath)}",
-                        Current = index + 1,
+                        Step = "Cofre desbloqueado com sucesso",
+                        Current = encryptedFiles.Length,
                         Total = encryptedFiles.Length
                     });
+
+                    return new UnlockResult
+                    {
+                        FileCount = restoredFileCount,
+                        TotalBytes = restoredBytes,
+                        BackupWarning = backupWarning
+                    };
                 }
-
-                if (restoredFileCount != metadata.FileCount || restoredBytes != metadata.TotalBytes)
+                catch
                 {
-                    throw new VaultIntegrityException("O cofre restaurado não bate com os metadados. Os dados criptografados podem estar incompletos.");
+                    TryDeletePlaintextDirectory(tempUnlockedDirectory);
+
+                    if (Directory.Exists(lockedBackupDirectory)
+                        && !Directory.Exists(LockedFolderPath)
+                        && !Directory.Exists(WorkingFolderPath))
+                    {
+                        Directory.Move(lockedBackupDirectory, LockedFolderPath);
+                    }
+
+                    throw;
                 }
-
-                Directory.Move(LockedFolderPath, lockedBackupDirectory);
-                Directory.Move(tempUnlockedDirectory, WorkingFolderPath);
-                VaultSecurity.TryHardenPath(WorkingFolderPath);
-
-                try
-                {
-                    File.Delete(MetadataPath);
-                }
-                catch (Exception ex)
-                {
-                    backupWarning = CombineWarnings(
-                        backupWarning,
-                        $"O cofre foi restaurado, mas o arquivo de metadados em '{MetadataPath}' não foi removido automaticamente: {ex.Message}. Ele será substituído no próximo bloqueio.");
-                }
-
-                try
-                {
-                    Directory.Delete(lockedBackupDirectory, true);
-                }
-                catch (Exception ex)
-                {
-                    backupWarning = CombineWarnings(
-                        backupWarning,
-                        $"O cofre foi restaurado, mas os dados criptografados temporários em '{lockedBackupDirectory}' não foram removidos automaticamente: {ex.Message}");
-                }
-
-                progress?.Report(new VaultProgress
-                {
-                    Step = "Cofre desbloqueado com sucesso",
-                    Current = encryptedFiles.Length,
-                    Total = encryptedFiles.Length
-                });
-
-                return new UnlockResult
-                {
-                    FileCount = restoredFileCount,
-                    TotalBytes = restoredBytes,
-                    BackupWarning = backupWarning
-                };
-            }
-            catch
-            {
-                TryDeletePlaintextDirectory(tempUnlockedDirectory);
-
-                if (Directory.Exists(lockedBackupDirectory)
-                    && !Directory.Exists(LockedFolderPath)
-                    && !Directory.Exists(WorkingFolderPath))
-                {
-                    Directory.Move(lockedBackupDirectory, LockedFolderPath);
-                }
-
-                throw;
             }
             finally
             {
                 CryptographicOperations.ZeroMemory(masterKey);
+                CryptographicOperations.ZeroMemory(passwordSalt);
+                CryptographicOperations.ZeroMemory(recoverySalt);
             }
         }
 

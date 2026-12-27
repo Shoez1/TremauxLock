@@ -943,13 +943,11 @@ namespace TremauxLock
             }
 
             recoveryNoticeShown = true;
-            bool isWarning = vaultService.RecoveryNotice.Contains("não foi possível", StringComparison.OrdinalIgnoreCase)
-                || vaultService.RecoveryNotice.Contains("conflito", StringComparison.OrdinalIgnoreCase);
             MessageBox.Show(
                 vaultService.RecoveryNotice,
                 "TremauxLock — recuperação automática",
                 MessageBoxButtons.OK,
-                isWarning ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                vaultService.RecoveryNoticeIsWarning ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
         }
 
         private void MainForm_KeyDown(object? sender, KeyEventArgs e)

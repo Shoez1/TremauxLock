@@ -467,6 +467,9 @@ namespace TremauxLock
             finally
             {
                 CryptographicOperations.ZeroMemory(wrappingKey);
+                CryptographicOperations.ZeroMemory(nonce);
+                CryptographicOperations.ZeroMemory(tag);
+                CryptographicOperations.ZeroMemory(ciphertext);
             }
         }
 

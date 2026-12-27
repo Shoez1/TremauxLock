@@ -2,7 +2,7 @@
 
 Cofre local para Windows que protege os arquivos da pasta `private` com criptografia autenticada, senha e chave de recuperação. O objetivo é ser simples, reversível e transparente: o conteúdo fica ilegível enquanto o cofre está bloqueado e volta ao normal quando você desbloqueia.
 
-> Versão atual: **3.2.0** — AES-GCM, PBKDF2-HMAC-SHA256 com 600.000 iterações, recuperação automática de operações interrompidas e 46 testes automatizados.
+> Versão atual: **3.2.1** — AES-GCM, PBKDF2-HMAC-SHA256 com 600.000 iterações, recuperação automática de operações interrompidas e 54 testes automatizados.
 
 ## O que ele faz
 
@@ -23,7 +23,7 @@ Cofre local para Windows que protege os arquivos da pasta `private` com criptogr
 - **Chave de recuperação:** 128 bits aleatórios, exibida em grupos de 4 caracteres. Ela muda a cada bloqueio e só funciona para o bloqueio atual.
 - **Validação de caminhos:** nomes relativos são normalizados e validados para impedir escapes da pasta do cofre (`..`, caminhos absolutos e junctions/reparse points).
 - **Limpeza de temporários:** pastas em claro de operações interrompidas são sobrescritas e removidas quando possível.
-- **Área de transferência:** a chave copiada é limpa após 60 segundos se continuar igual.
+- **Área de transferência:** a chave copiada é limpa após 60 segundos se continuar igual, mesmo que a janela de exibição já tenha sido fechada (e também ao sair do aplicativo).
 - **Senhas:** qualquer senha não vazia é aceita, inclusive curtas como `1234`. O medidor de força é apenas informativo e não bloqueia o bloqueio do cofre.
 
 ## Estrutura do cofre
@@ -51,10 +51,11 @@ Os backups usam nomes únicos e existem apenas durante a operação. Se o app fo
 
 Na inicialização, o app verifica o estado das pastas e metadados:
 
-- **Bloqueio interrompido:** se `private` sumiu e existe `private.plain.backup*`, a cópia em claro é restaurada.
+- **Bloqueio interrompido:** se `private` sumiu e existe `private.plain.backup*`, a cópia em claro é restaurada — inclusive quando ainda há metadados antigos válidos e um `private.vault.json.pending` de um bloqueio sobre cofre desbloqueado. Sem cópia em claro, os metadados pendentes são promovidos quando são a única fonte válida ou são mais recentes que os atuais.
 - **Desbloqueio interrompido:** se `private.pending` existe e há metadados válidos com backup criptografado, a pasta temporária é promovida a `private`.
-- **Metadados obsoletos:** se `private` existe com arquivos e `private.locked` não existe, o cofre é tratado como aberto e os metadados serão sobrescritos no próximo bloqueio.
-- **Pastas em conflito:** estados ambíguos são exibidos como inconsistentes, sem apagar dados automaticamente.
+- **Metadados obsoletos:** sem `private.locked`, metadados remanescentes são removidos na inicialização e o cofre é tratado como aberto (ou vazio).
+- **Alteração durante o bloqueio:** se arquivos forem criados, removidos ou modificados em `private` durante a criptografia, o bloqueio é abortado sem perda de dados.
+- **Pastas em conflito:** estados ambíguos são exibidos como inconsistentes, preservando backups para revisão manual sem apagar dados automaticamente.
 
 ## Requisitos
 
@@ -85,7 +86,7 @@ dotnet publish .\TremauxLock.csproj -c Release -r win-x64 --self-contained true 
 
 ## Testes
 
-A solução inclui o projeto `tests\TremauxLock.Tests` com 46 testes xUnit. A paralelização está desabilitada porque os testes usam arquivos e diretórios temporários locais.
+A solução inclui o projeto `tests\TremauxLock.Tests` com 54 testes xUnit. A paralelização está desabilitada porque os testes usam arquivos e diretórios temporários locais.
 
 ```powershell
 dotnet test .\TremauxLock.sln -c Release
@@ -97,7 +98,8 @@ Cobertura atual:
 - Detecção de adulteração, truncamento e dados extras.
 - KDF, salts, senha errada e compatibilidade de metadados.
 - Bloqueio, desbloqueio com senha e com chave de recuperação.
-- Recuperação de bloqueio/desbloqueio interrompido e metadados obsoletos.
+- Recuperação de bloqueio/desbloqueio interrompido, metadados obsoletos/pendentes e conflitos preservando backups.
+- Abortagem segura quando a pasta `private` muda durante o bloqueio.
 - Heurística de força de senha (informativa, sem bloqueio).
 - Aceitação de senhas curtas/fracas, como `1234`, no bloqueio e no desbloqueio.
 
@@ -122,6 +124,7 @@ Cobertura atual:
 - Senhas curtas ou previsíveis são aceitas por escolha do usuário e reduzem a resistência a ataques de força bruta.
 - A sobrescrita de arquivos em claro antes da exclusão é uma mitigação simples. SSDs, snapshots, cache do sistema e journaling podem manter cópias fora do controle do app.
 - Os **nomes** dos arquivos aparecem dentro de `private.locked` (acrescidos de `.tmx`), embora o conteúdo esteja criptografado. Contagem, tamanho total e datas ficam nos metadados.
+- Pastas vazias dentro de `private` não são preservadas após bloquear e desbloquear.
 - A chave de recuperação vale apenas para o bloqueio atual. Se você bloqueou de novo, use a chave mais recente.
 - Não há sincronização em nuvem nem controle de versões do cofre.
 - A pasta do aplicativo deve ser protegida por permissões do Windows; o app não gerencia ACLs de todo o diretório.

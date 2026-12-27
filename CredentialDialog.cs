@@ -78,6 +78,7 @@ namespace TremauxLock
                     : "Senha do cofre",
                 UsePassword = mode != CredentialDialogMode.UnlockWithRecoveryKey,
                 MaxLength = MaximumPasswordLength,
+                TabIndex = 0,
                 AccessibleName = "Senha do cofre"
             };
             fieldPassword.Visible = mode != CredentialDialogMode.UnlockWithRecoveryKey;
@@ -90,6 +91,7 @@ namespace TremauxLock
                 PlaceholderText = "Repita a senha",
                 UsePassword = true,
                 MaxLength = MaximumPasswordLength,
+                TabIndex = 1,
                 AccessibleName = "Confirmação da senha"
             };
             fieldConfirm.Visible = mode == CredentialDialogMode.CreatePassword;
@@ -108,9 +110,19 @@ namespace TremauxLock
                 Font = AppTheme.CreateCodeFont(10f),
                 PlaceholderText = "Cole ou digite a chave (hex com hífens)",
                 MaxLength = MaximumRecoveryKeyInputLength,
+                TabIndex = 0,
                 AccessibleName = "Chave de recuperação"
             };
             txtRecovery.Visible = mode == CredentialDialogMode.UnlockWithRecoveryKey;
+            txtRecovery.KeyDown += (_, e) =>
+            {
+                if (e.KeyCode == Keys.Enter && !e.Shift && !e.Control && !e.Alt)
+                {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    BtnOk_Click(this, EventArgs.Empty);
+                }
+            };
 
             lblStrength = new Label
             {
@@ -129,10 +141,12 @@ namespace TremauxLock
                     ? new Rectangle(24, 268, 220, 24)
                     : new Rectangle(24, 164, 220, 24),
                 Text = "Mostrar senhas",
-                ForeColor = AppTheme.TextSecondary,
+                ForeColor = AppTheme.HackerCyan,
                 BackColor = BackColor,
-                FlatStyle = FlatStyle.System,
+                // FlatStyle.System ignora ForeColor e usa a cor de texto do tema do Windows.
+                FlatStyle = FlatStyle.Standard,
                 Visible = mode != CredentialDialogMode.UnlockWithRecoveryKey,
+                TabIndex = 2,
                 AccessibleName = "Mostrar senhas"
             };
             chkShowPassword.CheckedChanged += (_, _) =>
@@ -150,6 +164,7 @@ namespace TremauxLock
                 Location = new Point(ClientSize.Width - 24 - 160 - 12 - 160, ClientSize.Height - 24 - 44),
                 Width = 160,
                 Height = 44,
+                TabIndex = 3,
                 AccessibleName = "Confirmar"
             };
             btnOk.Click += BtnOk_Click;
@@ -161,6 +176,7 @@ namespace TremauxLock
                 Location = new Point(ClientSize.Width - 24 - 160, ClientSize.Height - 24 - 44),
                 Width = 160,
                 Height = 44,
+                TabIndex = 4,
                 AccessibleName = "Cancelar"
             };
             btnCancel.Click += (_, _) =>

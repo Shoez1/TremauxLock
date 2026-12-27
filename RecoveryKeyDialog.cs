@@ -10,6 +10,10 @@ namespace TremauxLock
     {
         private const int ClipboardClearDelayMs = 60000;
 
+        private static System.Windows.Forms.Timer? clipboardClearTimer;
+        private static string? clipboardTextToClear;
+        private static bool clipboardExitHandlerRegistered;
+
         private readonly string recoveryKey;
         private readonly string applicationDirectory;
 
@@ -23,6 +27,27 @@ namespace TremauxLock
             this.recoveryKey = recoveryKey;
             this.applicationDirectory = applicationDirectory;
 
+            const int dialogWidth = 620;
+            const int horizontalPadding = 24;
+            const int baseClientHeight = 460;
+            const int baseWarningHeight = 76;
+            int contentWidth = dialogWidth - (horizontalPadding * 2);
+
+            Font warningFont = AppTheme.CreateBodyFont(9f);
+            int warningHeight = 0;
+            if (!string.IsNullOrWhiteSpace(backupWarning))
+            {
+                Size measured = TextRenderer.MeasureText(
+                    backupWarning,
+                    warningFont,
+                    new Size(contentWidth, int.MaxValue),
+                    TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+                warningHeight = Math.Min(220, Math.Max(baseWarningHeight, measured.Height + 4));
+            }
+
+            int extraHeight = Math.Max(0, warningHeight - baseWarningHeight);
+            int buttonTop = baseClientHeight + extraHeight - 24 - 44;
+
             Text = "Chave de recuperação";
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MinimizeBox = false;
@@ -32,11 +57,11 @@ namespace TremauxLock
             BackColor = AppTheme.BackgroundPrimary;
             ForeColor = AppTheme.TextPrimary;
             Font = AppTheme.CreateBodyFont(9.5f);
-            ClientSize = new Size(620, 460);
+            ClientSize = new Size(dialogWidth, baseClientHeight + extraHeight);
 
             var lblHead = new Label
             {
-                Bounds = new Rectangle(24, 20, ClientSize.Width - 48, 36),
+                Bounds = new Rectangle(horizontalPadding, 20, contentWidth, 36),
                 ForeColor = AppTheme.HackerCyan,
                 Font = AppTheme.CreateTitleFont(15f),
                 Text = "Guarde esta chave fora deste computador",
@@ -45,7 +70,7 @@ namespace TremauxLock
 
             var lblSub = new Label
             {
-                Bounds = new Rectangle(24, 56, ClientSize.Width - 48, 42),
+                Bounds = new Rectangle(horizontalPadding, 56, contentWidth, 42),
                 ForeColor = AppTheme.TextSecondary,
                 Font = AppTheme.CreateBodyFont(9.5f),
                 Text = "Sem esta chave, apenas a senha principal desbloqueia o cofre. Ela muda a cada bloqueio, então guarde-a em local seguro."
@@ -53,7 +78,7 @@ namespace TremauxLock
 
             var txtKey = new TextBox
             {
-                Bounds = new Rectangle(24, 104, ClientSize.Width - 48, 120),
+                Bounds = new Rectangle(horizontalPadding, 104, contentWidth, 120),
                 ReadOnly = true,
                 Multiline = true,
                 WordWrap = true,
@@ -62,13 +87,14 @@ namespace TremauxLock
                 ForeColor = AppTheme.TextCode,
                 Font = AppTheme.CreateCodeFont(11f),
                 Text = recoveryKey,
+                TabIndex = 0,
                 AccessibleName = "Chave de recuperação"
             };
 
             string stats = $"Arquivos: {fileCount}   |   Volume: {VaultCrypto.FormatSize(totalBytes)}";
             var lblStats = new Label
             {
-                Bounds = new Rectangle(24, 234, ClientSize.Width - 48, 22),
+                Bounds = new Rectangle(horizontalPadding, 234, contentWidth, 22),
                 ForeColor = AppTheme.TextSecondary,
                 Font = AppTheme.CreateBodyFont(9f),
                 Text = stats
@@ -79,31 +105,21 @@ namespace TremauxLock
             {
                 lblWarn = new Label
                 {
-                    Bounds = new Rectangle(24, 262, ClientSize.Width - 48, 76),
+                    Bounds = new Rectangle(horizontalPadding, 262, contentWidth, warningHeight),
                     ForeColor = AppTheme.TextWarning,
-                    Font = AppTheme.CreateBodyFont(9f),
+                    Font = warningFont,
                     Text = backupWarning
                 };
             }
-
-            var clipboardTimer = new System.Windows.Forms.Timer
-            {
-                Interval = ClipboardClearDelayMs
-            };
-            clipboardTimer.Tick += (_, _) =>
-            {
-                clipboardTimer.Stop();
-                TryClearClipboardIfUnchanged(recoveryKey);
-            };
-            Disposed += (_, _) => clipboardTimer.Dispose();
 
             var btnCopy = new HackerButton
             {
                 Text = "Copiar chave",
                 ButtonStyle = HackerButtonStyle.Accent,
-                Location = new Point(24, ClientSize.Height - 24 - 44),
+                Location = new Point(horizontalPadding, buttonTop),
                 Width = 180,
                 Height = 44,
+                TabIndex = 1,
                 AccessibleName = "Copiar chave de recuperação"
             };
             btnCopy.Click += (_, _) =>
@@ -111,8 +127,7 @@ namespace TremauxLock
                 try
                 {
                     Clipboard.SetText(recoveryKey);
-                    clipboardTimer.Stop();
-                    clipboardTimer.Start();
+                    ScheduleClipboardClear(recoveryKey);
                     MessageBox.Show(
                         "Chave copiada. A área de transferência será limpa em 60 segundos se continuar igual.",
                         Text,
@@ -129,9 +144,10 @@ namespace TremauxLock
             {
                 Text = "Salvar em arquivo",
                 ButtonStyle = HackerButtonStyle.Secondary,
-                Location = new Point(214, ClientSize.Height - 24 - 44),
+                Location = new Point(horizontalPadding + 190, buttonTop),
                 Width = 180,
                 Height = 44,
+                TabIndex = 2,
                 AccessibleName = "Salvar chave de recuperação em arquivo"
             };
             btnSave.Click += (_, _) => SaveKeyToFile(fileCount, totalBytes);
@@ -140,10 +156,11 @@ namespace TremauxLock
             {
                 Text = "Entendi",
                 ButtonStyle = HackerButtonStyle.Primary,
-                Location = new Point(ClientSize.Width - 24 - 180, ClientSize.Height - 24 - 44),
+                Location = new Point(dialogWidth - horizontalPadding - 180, buttonTop),
                 Width = 180,
                 Height = 44,
                 DialogResult = DialogResult.OK,
+                TabIndex = 3,
                 AccessibleName = "Fechar"
             };
 
@@ -246,6 +263,54 @@ namespace TremauxLock
                 + Path.DirectorySeparatorChar;
 
             return path.StartsWith(fullDirectory, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static void ScheduleClipboardClear(string expectedText)
+        {
+            CancelClipboardTimer();
+            EnsureClipboardExitHandler();
+            clipboardTextToClear = expectedText;
+
+            var timer = new System.Windows.Forms.Timer
+            {
+                Interval = ClipboardClearDelayMs
+            };
+            timer.Tick += (_, _) => ClearPendingClipboard();
+            clipboardClearTimer = timer;
+            timer.Start();
+        }
+
+        private static void EnsureClipboardExitHandler()
+        {
+            if (clipboardExitHandlerRegistered)
+            {
+                return;
+            }
+
+            clipboardExitHandlerRegistered = true;
+            Application.ApplicationExit += (_, _) => ClearPendingClipboard();
+        }
+
+        private static void CancelClipboardTimer()
+        {
+            System.Windows.Forms.Timer? timer = clipboardClearTimer;
+            clipboardClearTimer = null;
+            if (timer != null)
+            {
+                timer.Stop();
+                timer.Dispose();
+            }
+        }
+
+        private static void ClearPendingClipboard()
+        {
+            CancelClipboardTimer();
+            string? expectedText = clipboardTextToClear;
+            clipboardTextToClear = null;
+            if (expectedText != null)
+            {
+                TryClearClipboardIfUnchanged(expectedText);
+            }
         }
 
         private static void TryClearClipboardIfUnchanged(string expectedText)
